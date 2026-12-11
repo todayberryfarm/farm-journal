@@ -239,7 +239,7 @@
     <div class="pw-error" id="pw-error"></div>
   </div>
 </div>
-<div style="position:sticky; top:0; z-index:100; background:#24382E; color:#fff; text-align:center; font-size:0.72rem; padding:0.3rem; letter-spacing:0.05em;">버전 v2026-09-13-21 (병해충 자동기록: 구역 없으면 전체로 등록 + 등록결과 안내)</div>
+<div style="position:sticky; top:0; z-index:100; background:#24382E; color:#fff; text-align:center; font-size:0.72rem; padding:0.3rem; letter-spacing:0.05em;">버전 v2026-12-11-delete-confirm (삭제 확인 · 병해충 자동기록)</div>
 <div id="backup-status-bar" style="position:sticky; top:22px; z-index:98; background:#EFE9DA; color:#6B7267; text-align:center; font-size:0.68rem; padding:0.25rem 0.6rem; letter-spacing:0.01em;"></div>
 <div id="backup-reminder-banner" style="display:none; position:sticky; top:46px; z-index:99; background:#D9A441; color:#24382E; text-align:center; font-size:0.76rem; padding:0.5rem 0.7rem; font-weight:700; align-items:center; justify-content:center; gap:0.6rem; flex-wrap:wrap;">
   <span id="backup-reminder-text"></span>
@@ -1293,7 +1293,10 @@ function renderRecurManageList() {
   }));
   $('recur-manage-list').querySelectorAll('.recur-del-btn').forEach(btn => btn.addEventListener('click', async () => {
     const i = parseInt(btn.dataset.i, 10);
-    const name = recurTasks[i].label;
+    const task = recurTasks[i];
+    if (!task) return;
+    const name = task.label;
+    if (!confirm(`"${name}" 반복 할일을 삭제하시겠습니까?`)) return;
     recurTasks.splice(i, 1);
     await saveRecurTasks();
     renderRecurManageList();
@@ -1372,7 +1375,9 @@ function renderDdayCards() {
   });
   $('dday-cards').querySelectorAll('.dday-del').forEach(btn => btn.addEventListener('click', async () => {
     const c = all[parseInt(btn.dataset.i, 10)];
+    if (!c) return;
     if (c.manual) {
+      if (!confirm(`"${c.label}" 디데이를 삭제하시겠습니까?`)) return;
       manualDdays = manualDdays.filter(d => d.id !== c.id);
       await saveManualDdays();
       renderDdayCards();
@@ -1388,6 +1393,7 @@ function renderDdayCards() {
 $('dday-add-cancel').addEventListener('click', () => { $('dday-add-overlay').classList.remove('show'); editingDdayContext = null; });
 $('dday-add-delete').addEventListener('click', async () => {
   if (!editingDdayContext) return;
+  if (!confirm(`"${$('dday-add-name').value || editingDdayContext.autoLabel}" 디데이를 삭제하시겠습니까?`)) return;
   const idx = manualDdays.findIndex(d => d.id === editingDdayContext.overrideId);
   const hiddenEntry = { id: editingDdayContext.overrideId || (Date.now().toString(36) + Math.random().toString(36).slice(2,7)), overridesAuto: editingDdayContext.autoLabel, hidden: true, label: '', date: '' };
   if (idx !== -1) manualDdays[idx] = hiddenEntry;
@@ -1857,6 +1863,9 @@ async function saveEntries() {
   catch (e) { return false; }
 }
 async function deleteEntry(id) {
+  const entry = entries.find(e => e.id === id);
+  if (!entry) return;
+  if (!confirm(`이 작업일지 기록을 삭제하시겠습니까?\n\n${entry.date} · ${String(entry.work || '').slice(0, 150)}\n\n연결된 자동 예찰 기록도 함께 삭제됩니다.\n확인을 누르면 삭제됩니다.`)) return;
   const prev = entries;
   entries = entries.filter(e => e.id !== id);
   render();
@@ -2000,6 +2009,7 @@ async function handleWorkPhotoSelect(e) {
 $('c-photo-camera-input').addEventListener('change', handleWorkPhotoSelect);
 $('c-photo-file-input').addEventListener('change', handleWorkPhotoSelect);
 $('c-photo-remove-btn').addEventListener('click', () => {
+  if (!confirm('이 사진을 삭제하시겠습니까?')) return;
   pendingWorkPhotoData = null;
   photoRemoved = true;
   $('c-photo-camera-input').value = '';
@@ -2237,6 +2247,9 @@ function bedCountOf(house, zoneId) {
   return (pestConfig[house] && pestConfig[house][zoneId]) || DEFAULT_BED_COUNT;
 }
 async function deletePestRecord(id) {
+  const record = pestRecords.find(r => r.id === id);
+  if (!record) return;
+  if (!confirm(`이 예찰 기록을 삭제하시겠습니까?\n\n${record.date} · ${record.house || ''} ${record.zone || ''} · ${record.type || ''}\n\n확인을 누르면 삭제됩니다.`)) return;
   const prev = pestRecords;
   pestRecords = pestRecords.filter(r => r.id !== id);
   renderPestDiagram(); renderPestHistory();
@@ -2859,6 +2872,7 @@ function renderTypeManageList() {
   $('type-manage-list').innerHTML = rows + hiddenRows;
   $('type-manage-list').querySelectorAll('.ipx[data-t]').forEach(btn => btn.addEventListener('click', async () => {
     const name = btn.dataset.t;
+    if (!confirm(`"${name}" 작업유형을 삭제하시겠습니까?`)) return;
     const isBase = btn.dataset.base === 'true';
     if (isBase) { hiddenBaseTypes.push(name); }
     else { customTypes = customTypes.filter(x => x !== name); delete customKeywords[name]; }
