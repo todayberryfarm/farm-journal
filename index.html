@@ -57,10 +57,6 @@
   .type-row { display: flex; gap: 0.5rem; align-items: stretch; }
   .type-row textarea { flex: 1; border: 1.5px solid var(--paper-line); border-radius: 8px; padding: 0.7rem 0.8rem; font-size: 0.95rem; min-height: 66px; resize: vertical; line-height: 1.5; font-family: inherit; }
   .type-row button { border: none; background: var(--leaf); color: #fff; border-radius: 10px; font-weight: 700; cursor: pointer; font-family: 'Noto Sans KR', sans-serif; font-size: 0.85rem; width: 54px; padding: 0; flex-shrink: 0; }
-  .mic-btn { border: none; background: var(--gold); color: #fff; border-radius: 10px; cursor: pointer; width: 54px; padding: 0.6rem; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
-  .mic-btn svg { width: 100%; height: 100%; }
-  .mic-btn.rec { background: var(--berry); animation: micpulse 1.1s infinite; }
-  @keyframes micpulse { 0%,100% { opacity: 1; } 50% { opacity: 0.55; } }
 
   .overlay { display: none; position: fixed; inset: 0; background: rgba(36,56,46,0.45); align-items: flex-end; justify-content: center; z-index: 50; }
   .overlay.show { display: flex; }
@@ -239,7 +235,7 @@
     <div class="pw-error" id="pw-error"></div>
   </div>
 </div>
-<div style="position:sticky; top:0; z-index:100; background:#24382E; color:#fff; text-align:center; font-size:0.72rem; padding:0.3rem; letter-spacing:0.05em;">버전 v2026-12-11-delete-confirm (삭제 확인 · 병해충 자동기록)</div>
+<div style="position:sticky; top:0; z-index:100; background:#24382E; color:#fff; text-align:center; font-size:0.72rem; padding:0.3rem; letter-spacing:0.05em;">버전 v2026-12-11-delete-confirm-mic (삭제 확인 · 마이크 제거)</div>
 <div id="backup-status-bar" style="position:sticky; top:22px; z-index:98; background:#EFE9DA; color:#6B7267; text-align:center; font-size:0.68rem; padding:0.25rem 0.6rem; letter-spacing:0.01em;"></div>
 <div id="backup-reminder-banner" style="display:none; position:sticky; top:46px; z-index:99; background:#D9A441; color:#24382E; text-align:center; font-size:0.76rem; padding:0.5rem 0.7rem; font-weight:700; align-items:center; justify-content:center; gap:0.6rem; flex-wrap:wrap;">
   <span id="backup-reminder-text"></span>
@@ -286,8 +282,7 @@
 
   <div class="input-zone">
     <div class="type-row">
-      <button type="button" id="mic-btn" class="mic-btn" style="display:none;"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3z"/><path d="M19 11a1 1 0 1 0-2 0 5 5 0 0 1-10 0 1 1 0 1 0-2 0 7 7 0 0 0 6 6.92V20H9a1 1 0 1 0 0 2h6a1 1 0 1 0 0-2h-2v-2.08A7 7 0 0 0 19 11z"/></svg></button>
-      <textarea id="type-input" placeholder="오늘 한 일을 말하거나 적어주세요"></textarea>
+      <textarea id="type-input" placeholder="오늘 한 일을 적어주세요"></textarea>
       <button id="type-go">기록</button>
     </div>
   </div>
@@ -1877,68 +1872,6 @@ async function deleteEntry(id) {
 let editingId = null;
 let pendingWorkPhotoData = null;
 let photoRemoved = false;
-
-// ---------- 앱 내 마이크 버튼 (Web Speech API 지원 기기에서만 표시) ----------
-(function () {
-  const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SpeechRecognitionCtor) return; // 미지원 기기는 기존 키보드 마이크 안내 그대로 사용
-  const micBtn = $('mic-btn');
-  const input = $('type-input');
-  micBtn.style.display = 'inline-block';
-  const recognition = new SpeechRecognitionCtor();
-  recognition.lang = 'ko-KR';
-  recognition.continuous = false;
-  recognition.interimResults = false;
-  recognition.maxAlternatives = 5;
-  let recording = false;
-  let baseText = '';
-  recognition.addEventListener('start', () => {
-    recording = true;
-    baseText = input.value ? input.value.trim() + ' ' : '';
-    micBtn.classList.add('rec');
-  });
-  function scoreAgainstFarmVocab(text, terms) {
-    const tokens = text.split(/\s+/).filter(t => t.length >= 2);
-    let score = 0;
-    tokens.forEach(tok => {
-      if (terms.includes(tok)) score += 2;
-      else if (findBestTermMatch(tok, terms)) score += 1;
-    });
-    return score;
-  }
-  recognition.addEventListener('result', (e) => {
-    const terms = getCorrectionTerms();
-    const transcript = Array.from(e.results).map(r => {
-      const alts = Array.from(r).map(alt => alt.transcript);
-      if (alts.length <= 1) return alts[0] || '';
-      // 구글/애플 인식 결과 후보 여러 개 중, 우리 농장 용어 사전과 가장 잘 맞는 걸 골라요
-      let best = alts[0], bestScore = scoreAgainstFarmVocab(alts[0], terms);
-      for (let i = 1; i < alts.length; i++) {
-        const s = scoreAgainstFarmVocab(alts[i], terms);
-        if (s > bestScore) { bestScore = s; best = alts[i]; }
-      }
-      return best;
-    }).join('');
-    input.value = (baseText + transcript).trim();
-  });
-  recognition.addEventListener('end', () => {
-    recording = false;
-    micBtn.classList.remove('rec');
-  });
-  recognition.addEventListener('error', (e) => {
-    recording = false;
-    micBtn.classList.remove('rec');
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-      showToast('❌ 마이크 권한을 허용해주셔야 써요.');
-    } else if (e.error !== 'no-speech' && e.error !== 'aborted') {
-      showToast('❌ 음성 인식 중 오류가 났어요. 키보드 마이크를 써주세요.');
-    }
-  });
-  micBtn.addEventListener('click', () => {
-    if (recording) { recognition.stop(); return; }
-    try { recognition.start(); } catch (e) {}
-  });
-})();
 
 $('type-go').addEventListener('click', () => {
   const raw = $('type-input').value.trim();
