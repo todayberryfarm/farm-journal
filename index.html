@@ -378,11 +378,12 @@
         </div>
         <label class="import-btn" for="restore-file-input" style="display:block; text-align:center; margin-top:0.6rem; cursor:pointer;">📂 백업 파일 불러오기(복원)</label>
         <input type="file" accept=".json,application/json" id="restore-file-input" style="display:none;">
+        <div style="margin:0.7rem 0;"><button type="button" class="backup-now-btn" id="record-history-view">수정·삭제 이력 보기 (최근 100회)</button><div id="record-history-result" role="status"></div></div>
         <div id="restore-confirm-box" style="display:none; margin-top:0.7rem; border:1.5px solid var(--berry); border-radius:8px; padding:0.7rem 0.8rem;">
           <div class="data-mgmt-status" id="restore-summary" style="margin-bottom:0.6rem;"></div>
           <div style="display:flex; gap:0.5rem;">
             <button class="backup-now-btn" id="restore-cancel-btn" style="border-color:var(--ink-soft); color:var(--ink-soft);">취소</button>
-            <button class="backup-now-btn" id="restore-confirm-btn" style="border-color:var(--berry); color:var(--berry);">이 내용으로 복원</button>
+            <button class="backup-now-btn" id="restore-confirm-btn" style="border-color:var(--berry); color:var(--berry);">누락 기록 추가</button>
           </div>
         </div>
         <div class="data-mgmt-status" id="backup-status"></div>
@@ -390,8 +391,8 @@
           <div class="data-mgmt-title">☁️ 구글 드라이브 자동 백업</div>
           <div class="data-mgmt-status" id="gdrive-status">아직 연결 안 됐어요.</div>
           <div style="display:flex; gap:0.5rem; margin-top:0.6rem;">
-            <button class="backup-now-btn" id="gdrive-connect-btn" style="border-color:#4285F4; color:#4285F4;">🔗 구글 드라이브 연결하기</button>
-            <button class="backup-now-btn" id="gdrive-disconnect-btn" style="display:none; border-color:var(--ink-soft); color:var(--ink-soft);">연결 해제</button>
+            <button class="backup-now-btn" id="gdrive-connect-btn" style="border-color:#4285F4; color:#4285F4;">🔗 구글 드라이브 지금 백업</button>
+            <button class="backup-now-btn" id="gdrive-disconnect-btn" style=" border-color:var(--ink-soft); color:var(--ink-soft);">이 기기 연결 해제</button>
           </div>
         </div>
         <div style="margin-top:0.9rem; padding-top:0.9rem; border-top:1px dashed var(--paper-line);">
@@ -629,6 +630,8 @@
   </div>
 </div>
 
+<script src="farm-record-safety.js?v=20261221g"></script>
+<script src="farm-drive-backup.js?v=20261221g"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <script>
@@ -721,13 +724,15 @@ const headers = () => ({
 });
 window.storage = {
   async get(key, shared = false) {
+    if (!await ensureFreshSbSession() || !sbSession || !ALLOWED_EMAILS.includes(sbSession.email)) throw new Error('장부 로그인 확인 필요');
     const url = `${SUPABASE_URL}/rest/v1/app_storage?key=eq.${encodeURIComponent(key)}&shared=eq.${shared}&select=key,value,shared`;
     const res = await fetch(url, { headers: headers() });
     if (!res.ok) throw new Error('storage get failed: ' + res.status);
     const rows = await res.json();
-    return rows.length ? { key, value: rows[0].value, shared } : null;
+    return rows.length === 1 && rows[0].key === key && rows[0].shared === shared ? { key, value: rows[0].value, shared } : (rows.length === 0 ? null : (()=>{throw Error("서버 기록 응답 오류");})());
   },
   async set(key, value, shared = false) {
+    if (!await ensureFreshSbSession() || !sbSession || !ALLOWED_EMAILS.includes(sbSession.email)) throw new Error('장부 로그인 확인 필요');
     const url = `${SUPABASE_URL}/rest/v1/app_storage`;
     const res = await fetch(url, {
       method: 'POST',
@@ -736,9 +741,10 @@ window.storage = {
     });
     if (!res.ok) return null;
     const rows = await res.json();
-    return rows.length ? { key, value: rows[0].value, shared } : null;
+    return rows.length === 1 && rows[0].key === key && rows[0].shared === shared && rows[0].value === value ? { key, value: rows[0].value, shared } : (rows.length === 0 ? null : (()=>{throw Error("서버 기록 응답 오류");})());
   },
   async delete(key, shared = false) {
+    if (!await ensureFreshSbSession() || !sbSession || !ALLOWED_EMAILS.includes(sbSession.email)) throw new Error('장부 로그인 확인 필요');
     const url = `${SUPABASE_URL}/rest/v1/app_storage?key=eq.${encodeURIComponent(key)}&shared=eq.${shared}`;
     const res = await fetch(url, { method: 'DELETE', headers: { ...headers(), 'Prefer': 'return=representation' } });
     if (!res.ok) return null;
@@ -746,6 +752,7 @@ window.storage = {
     return rows.length ? { key, deleted: true, shared } : null;
   },
   async list(prefix = '', shared = false) {
+    if (!await ensureFreshSbSession() || !sbSession || !ALLOWED_EMAILS.includes(sbSession.email)) throw new Error('장부 로그인 확인 필요');
     const url = `${SUPABASE_URL}/rest/v1/app_storage?key=like.${encodeURIComponent(prefix)}*&shared=eq.${shared}&select=key`;
     const res = await fetch(url, { headers: headers() });
     if (!res.ok) return null;
@@ -1855,33 +1862,51 @@ function renderOutlook() {
 }
 
 let entriesLoadOk = false;
-async function loadEntries() {
-  $('status').textContent = '불러오는 중...';
-  try {
-    const res = await window.storage.get(STORAGE_KEY, true);
-    entries = res && res.value ? JSON.parse(res.value) : [];
-    entriesLoadOk = true;
-  } catch (e) {
-    entriesLoadOk = false;
-    $('status').innerHTML = '⚠️ 기록을 불러오지 못했어요. <button type="button" id="entries-retry-btn" style="border:1.5px solid var(--berry); background:#fff; color:var(--berry); border-radius:6px; padding:0.2rem 0.6rem; font-size:0.78rem; font-weight:700; cursor:pointer; font-family:inherit;">다시 불러오기</button>';
-    const retryBtn = document.getElementById('entries-retry-btn');
-    if (retryBtn) retryBtn.addEventListener('click', loadEntries);
-    showToast('❌ 기록을 불러오지 못했어요 — 새로고침하기 전엔 새 기록을 저장하지 마세요.');
-    return; // entries를 건드리지 않고 중단 (덮어쓰기 사고 방지)
-  }
-  await loadWeatherMap();
-  // 낮/밤 구분 없이 저장됐던 예전 자동 날씨 기록은 지우고, 낮 기준으로 다시 불러오게 해요 (직접 입력·CSV로 채운 건 그대로 유지)
-  let purged = false;
-  Object.keys(weatherMap).forEach(d => {
-    if (weatherMap[d] && weatherMap[d].auto === true && weatherMap[d].farmHours !== true) { delete weatherMap[d]; purged = true; }
-  });
-  if (purged) await saveWeatherMap();
-  render();
+
+function validPhotoKey(key){return typeof key==='string'&&/^photo:(entry|pest):[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?$/.test(key);}
+function validPhotoData(s){return typeof s==='string'&&/^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(s);}
+const recordHistoryPrefix = 'journal-record-history-v1-';
+const validHistoryRecord = r=>typeof r.date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(r.date)&&(typeof r.work==='string'||typeof r.house==='string'&&typeof r.type==='string')&&(!r.photoKey||validPhotoKey(r.photoKey));
+async function authStorageRequest(path, options={}) {
+  if(!await ensureFreshSbSession() || !sbSession || !ALLOWED_EMAILS.includes(sbSession.email))throw Error('로그인 확인 필요');
+  const response=await fetch(SUPABASE_URL+'/rest/v1/'+path,{...options,headers:{...headers(),...(options.headers||{})}});
+  if(!response.ok)throw Error('서버 저장 권한 또는 연결 확인 필요 ('+response.status+')');
+  const rows=await response.json();if(!Array.isArray(rows))throw Error('서버 응답 형식 오류');return rows;
 }
-async function saveEntries() {
-  if (!entriesLoadOk) { showToast('❌ 기록을 정상적으로 불러온 상태가 아니라 저장을 막았어요. 새로고침 후 다시 시도해주세요.'); return false; }
-  try { const res = await window.storage.set(STORAGE_KEY, JSON.stringify(entries), true); return !!res; }
-  catch (e) { return false; }
+async function recordHistoryWrite(payload) {
+  const key=recordHistoryPrefix+Date.now()+'-'+crypto.randomUUID(),value=JSON.stringify(payload);
+  const rows=await authStorageRequest('app_storage',{method:'POST',headers:{Prefer:'return=representation'},body:JSON.stringify([{key,shared:true,value}])});
+  if(rows.length!==1||rows[0].key!==key||rows[0].value!==value||rows[0].shared!==true)throw Error('원본 이력 저장 확인 실패');
+}
+const entryGuard=FarmRecordSafety.createArrayGuard({
+ validate:r=>validHistoryRecord(r)&&typeof r.work==='string',
+ read:async()=>{const row=await window.storage.get(STORAGE_KEY,true);return row?row.value:null;},
+ backup:recordHistoryWrite,
+ write:async(value,expected)=>{const rows=await authStorageRequest('rpc/farm_guarded_save_v1',{method:'POST',body:JSON.stringify({p_key:STORAGE_KEY,p_expected:expected,p_value:value})});if(rows.length!==1||rows[0].key!==STORAGE_KEY||rows[0].value!==value)throw Error('동시 수정 또는 서버 저장 오류');}
+});
+$('record-history-view').addEventListener('click',async()=>{
+ const container=$('record-history-result');container.textContent='이력 불러오는 중…';
+ try{await FarmRecordSafety.setupHistory({container,load:async()=>{const rows=await authStorageRequest('app_storage?select=key,value,shared&shared=eq.true&key=like.'+encodeURIComponent(recordHistoryPrefix+'*')+'&order=key.desc&limit=100');return rows.map(r=>{if(!r.key.startsWith(recordHistoryPrefix))throw Error('이력 범위 오류');return JSON.parse(r.value);});},
+ validate:validHistoryRecord,label:r=>r.date+' · '+(r.work||r.type||'예찰'),confirmChange:r=>confirm('이 기록을 복구하시겠습니까? 같은 ID의 현재 기록이 있으면 원본을 먼저 백업한 후 해당 기록만 교체합니다.'),
+ restore:async record=>{const isPest=typeof record.work!=='string';const g=isPest?pestGuard:entryGuard;if(!g.ready()){showToast('최신 기록을 다시 불러와 주세요.');return;}const old=isPest?pestRecords:entries;const next=old.some(r=>r.id===record.id)?old.map(r=>r.id===record.id?record:r):[...old,record];if(record.photoKey&&!await window.storage.get(record.photoKey,true)){showToast('사진 원본이 없어 복구를 중지했어요. 사진 포함 백업 파일을 이용해 주세요.');return;}if(isPest)pestRecords=next;else entries=next;const ok=isPest?await savePestRecords('restore'):await saveEntries('restore');if(!ok){if(isPest)pestRecords=old;else entries=old;return;}render();renderPestDiagram();renderPestHistory();showToast('한 건을 복구했어요.');}});}catch(e){container.textContent='이력을 확인하지 못했어요. '+e.message;}
+});
+const pestGuard=FarmRecordSafety.createArrayGuard({
+ validate:r=>validHistoryRecord(r)&&typeof r.work!=='string'&&typeof r.house==='string'&&typeof r.type==='string',
+ read:async()=>{const row=await window.storage.get(PEST_KEY,true);return row?row.value:null;},
+ backup:recordHistoryWrite,
+ write:async(value,expected)=>{const rows=await authStorageRequest('rpc/farm_guarded_save_v1',{method:'POST',body:JSON.stringify({p_key:PEST_KEY,p_expected:expected,p_value:value})});if(rows.length!==1||rows[0].key!==PEST_KEY||rows[0].value!==value)throw Error('예찰 기록 충돌 또는 서버 저장 오류');}
+});
+async function loadEntries() {
+ $('status').textContent='불러오는 중...';
+ const result=await entryGuard.load();entriesLoadOk=result.ok;
+ if(!result.ok){$('status').textContent='⚠️ 기록을 불러오지 못했어요. 새로고침 후 다시 시도해 주세요.';return;}
+ entries=result.rows;await loadWeatherMap();render();
+}
+async function saveEntries(mode='normal') {
+ if(!entriesLoadOk){showToast('기록을 정상적으로 불러오지 못해 저장을 중지했어요.');return false;}
+ const result=await entryGuard.save(entries,mode);entriesLoadOk=entryGuard.ready();
+ if(!result.ok)showToast(result.message);
+ return result.ok;
 }
 async function deleteEntry(id) {
   const entry = entries.find(e => e.id === id);
@@ -1890,9 +1915,9 @@ async function deleteEntry(id) {
   const prev = entries;
   entries = entries.filter(e => e.id !== id);
   render();
-  const ok = await saveEntries();
+  const ok = await saveEntries('delete');
   if (!ok) { entries = prev; render(); showToast('❌ 삭제에 실패했어요. 다시 시도해 주세요.'); }
-  else { await removeAutoPestRecordsFor(id); showToast('🗑️ 삭제했어요.'); }
+  else { const linkedOk=await removeAutoPestRecordsFor(id); showToast(linkedOk?'🗑️ 삭제했어요.':'일지는 삭제했지만 연결 예찰 기록을 확인하지 못했어요.'); }
 }
 
 let editingId = null;
@@ -1984,6 +2009,8 @@ $('c-save').addEventListener('click', async () => {
   const types = getSelectedTypes();
   const note = $('c-note').value.trim();
   if (!date || !work) { $('c-work').style.borderColor = 'var(--berry)'; return; }
+  if(!entryGuard.ready()){showToast('최신 기록을 다시 불러와 주세요.');return;}
+  if(editingId && !confirm('이 농장일지의 수정 내용을 저장하시겠습니까?'))return;
   const btn = $('c-save');
   btn.disabled = true; btn.textContent = '저장 중...';
   const prevEntries = entries;
@@ -1991,8 +2018,9 @@ $('c-save').addEventListener('click', async () => {
   const id = editingId || (Date.now().toString(36) + Math.random().toString(36).slice(2,7));
   let photoKey = null;
   if (pendingWorkPhotoData) {
-    photoKey = 'photo:entry:' + id;
-    try { await window.storage.set(photoKey, pendingWorkPhotoData, true); } catch (e) {}
+    photoKey = 'photo:entry:' + id + ':' + crypto.randomUUID();
+    try { if(!validPhotoData(pendingWorkPhotoData))throw Error('사진 형식 오류');const res=await window.storage.set(photoKey,pendingWorkPhotoData,true);if(res?.value!==pendingWorkPhotoData)throw Error('사진 저장 확인 실패'); }
+    catch(e){btn.disabled=false;btn.textContent=isNew?'기록 저장':'수정 저장';showToast('사진 저장에 실패하여 일지를 변경하지 않았어요.');return;}
   } else if (photoRemoved) {
     photoKey = null;
   } else if (editingId) {
@@ -2015,11 +2043,11 @@ $('c-save').addEventListener('click', async () => {
     } catch (e) {}
     let pestMsg = '';
     try {
-      await removeAutoPestRecordsFor(id);
+      if(!await removeAutoPestRecordsFor(id))throw Error('연결 예찰 기록을 확인하지 못했어요.');
       const created = await maybeAutoCreatePestRecord(id, date, work, note);
       if (created) pestMsg = ` · 🐛 예찰에도 자동 기록: ${created.house} ${created.zone}${created.bed ? ' · '+created.bed+'번 베드' : ''} · ${created.type}`;
       else if (detectPestType(normalizeText(work + ' ' + note))) pestMsg = ' · ⚠️ 병해충 예찰에는 등록 안 됐어요 (육묘장/재배동도 같이 말씀해주세요)';
-    } catch (e) {}
+    } catch (e) {pestMsg=' · 예찰 연동 결과 확인 필요';}
     try { await learnVocabFromText(work); } catch (e) {}
     showToast((isNew ? '✅ 일지에 기록했어요' : '✅ 수정했어요') + pestMsg);
     updateBackupReminder();
@@ -2140,9 +2168,9 @@ function render() {
         ${getTypes(e).map(t => `<span class="type-tag">${t}</span>`).join('')}
         <p class="entry-work">${escapeHtml(e.work)}</p>
         ${e.note ? `<div class="entry-note">📌 ${escapeHtml(e.note)}</div>` : ''}
-        ${e.photoKey ? `<img class="entry-photo" data-key="${e.photoKey}" src="" alt="사진">` : ''}
-        <button class="del-btn edit-btn" data-id="${e.id}">수정</button>
-        <button class="del-btn" data-id="${e.id}">삭제</button>
+        ${e.photoKey ? `<img class="entry-photo" data-key="${escapeHtml(e.photoKey)}" src="" alt="사진">` : ''}
+        <button class="del-btn edit-btn" data-id="${escapeHtml(e.id)}">수정</button>
+        <button class="del-btn" data-id="${escapeHtml(e.id)}">삭제</button>
       </div>
     `).join('');
     return `<div class="day-group"><div class="day-heading"><span class="dtitle">${fmtDayFull(date)}</span>${wxLabel(date)}</div>${items}</div>`;
@@ -2186,18 +2214,11 @@ let currentPestZone = null;
 let pendingPestZone = null, pendingPestBed = null, pendingPestPhotoData = null;
 
 async function loadPestRecords() {
-  try {
-    const res = await window.storage.get(PEST_KEY, true);
-    pestRecords = res && res.value ? JSON.parse(res.value) : [];
-  } catch (e) { pestRecords = []; }
-  try {
-    const res2 = await window.storage.get(PEST_CONFIG_KEY, true);
-    pestConfig = res2 && res2.value ? JSON.parse(res2.value) : {};
-  } catch (e) { pestConfig = {}; }
+ const result=await pestGuard.load();if(result.ok)pestRecords=result.rows;else showToast('예찰 기록을 확인하지 못해 예찰 저장을 차단했어요.');
+ try{const r=await window.storage.get(PEST_CONFIG_KEY,true);pestConfig=r?JSON.parse(r.value):{};}catch(e){showToast('예찰 구역 설정을 확인하지 못했어요.');}
 }
-async function savePestRecords() {
-  try { const res = await window.storage.set(PEST_KEY, JSON.stringify(pestRecords), true); return !!res; }
-  catch (e) { return false; }
+async function savePestRecords(mode='normal') {
+ const result=await pestGuard.save(pestRecords,mode);if(!result.ok)showToast(result.message);return result.ok;
 }
 async function savePestConfig() {
   try { await window.storage.set(PEST_CONFIG_KEY, JSON.stringify(pestConfig), true); } catch (e) {}
@@ -2212,7 +2233,7 @@ async function deletePestRecord(id) {
   const prev = pestRecords;
   pestRecords = pestRecords.filter(r => r.id !== id);
   renderPestDiagram(); renderPestHistory();
-  const ok = await savePestRecords();
+  const ok = await savePestRecords('delete');
   if (!ok) { pestRecords = prev; renderPestDiagram(); renderPestHistory(); showToast('❌ 삭제에 실패했어요. 다시 시도해 주세요.'); }
   else { showToast('🗑️ 예찰 기록을 삭제했어요.'); }
 }
@@ -2276,8 +2297,8 @@ function renderPestHistory() {
       <div class="cal-list-date">${fmtDayFull(r.date)} <span class="type-tag">${escapeHtml(r.zone)}${r.bed ? ' · '+r.bed+'번 베드' : ''}</span> <span class="type-tag" style="color:var(--berry);background:rgba(194,59,59,0.12);">${escapeHtml(r.type)}</span>${r.source==='auto' ? ' <span class="type-tag" style="color:var(--ink-soft);">기록에서 자동인식</span>' : ''}</div>
       ${(r.ec !== null && r.ec !== undefined) || (r.watering !== null && r.watering !== undefined) ? `<div class="cal-list-text">${r.ec !== null && r.ec !== undefined ? `EC ${r.ec}` : ''}${r.ec !== null && r.watering ? ' · ' : ''}${r.watering ? `물주기 ${r.watering}회` : ''}</div>` : ''}
       ${r.memo ? `<div class="cal-list-text">${escapeHtml(r.memo)}</div>` : ''}
-      ${r.photoKey ? `<img class="pest-thumb" data-key="${r.photoKey}" src="" alt="사진">` : ''}
-      <button class="del-btn" data-id="${r.id}">삭제</button>
+      ${r.photoKey ? `<img class="pest-thumb" data-key="${escapeHtml(r.photoKey)}" src="" alt="사진">` : ''}
+      <button class="del-btn" data-id="${escapeHtml(r.id)}">삭제</button>
     </div>
   `).join('')}</div>`;
   $('pest-history-wrap').querySelectorAll('.del-btn').forEach(btn => btn.addEventListener('click', () => deletePestRecord(btn.dataset.id)));
@@ -2354,8 +2375,9 @@ $('pest-add-save').addEventListener('click', async () => {
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2,7);
   let photoKey = null;
   if (pendingPestPhotoData) {
-    photoKey = 'photo:pest:' + id;
-    try { await window.storage.set(photoKey, pendingPestPhotoData, true); } catch (e) { photoKey = null; }
+    photoKey = 'photo:pest:' + id + ':' + crypto.randomUUID();
+    try {if(!validPhotoData(pendingPestPhotoData))throw Error('사진 형식 오류');const r=await window.storage.set(photoKey,pendingPestPhotoData,true);if(r?.value!==pendingPestPhotoData)throw Error('사진 저장 실패');}
+    catch(e){btn.disabled=false;btn.textContent='기록 저장';showToast('사진 저장에 실패하여 예찰 기록을 변경하지 않았어요.');return;}
   }
   const prev = pestRecords;
   pestRecords = [{ id, house: currentPestHouse, zone: pendingPestZone, bed: pendingPestBed, date, type, ec, watering, memo, photoKey, source: 'manual', createdAt: Date.now() }, ...pestRecords];
@@ -2429,14 +2451,16 @@ async function maybeAutoCreatePestRecord(entryId, date, text, memo) {
     memo: (text || '').slice(0, 120), photoKey: null,
     source: 'auto', sourceEntryId: entryId, createdAt: Date.now()
   };
-  pestRecords = [record, ...pestRecords];
-  await savePestRecords();
+  const previous=pestRecords;pestRecords=[record,...pestRecords];
+  if(!await savePestRecords()){pestRecords=previous;return null;}
   return record;
 }
 async function removeAutoPestRecordsFor(entryId) {
-  const before = pestRecords.length;
-  pestRecords = pestRecords.filter(r => r.sourceEntryId !== entryId);
-  if (pestRecords.length !== before) await savePestRecords();
+ for(const record of pestRecords.filter(r=>r.sourceEntryId===entryId)){
+  const previous=pestRecords;pestRecords=previous.filter(r=>r.id!==record.id);
+  if(!await savePestRecords('delete')){pestRecords=previous;return false;}
+ }
+ return true;
 }
 
 // ---------- 사진 압축/저장/불러오기 (기록 + 예찰 공용) ----------
@@ -2582,8 +2606,14 @@ $('import-confirm-btn').addEventListener('click', async () => {
 });
 
 // ---------- 백업/복원: 인터넷 연결 없이 파일로 (구글드라이브 방식은 실패가 잦아 걷어냄) ----------
-function buildBackupPayload() {
-  return { entries, pestRecords, pestConfig, weatherMap, vocab: { freq: vocabFreq, learned: learnedVocab }, customWorkTypes: { types: customTypes, keywords: customKeywords, hiddenBase: hiddenBaseTypes }, savedAt: Date.now() };
+async function buildVerifiedJournalBackup(){
+ if(!entryGuard.ready()||!pestGuard.ready())throw Error('서버 기록을 먼저 확인해 주세요.');
+ const read=async key=>{const r=await window.storage.get(key,true);return r?JSON.parse(r.value):null;};
+ const work=await read(STORAGE_KEY)||[],pests=await read(PEST_KEY)||[];
+ if(!entryGuard.valid(work)||!pestGuard.valid(pests))throw Error('일지 또는 예찰 자료 형식 오류');
+ const keys=[...new Set([...work,...pests].map(r=>r.photoKey).filter(Boolean))],photos=Object.create(null);
+ for(const k of keys){if(!validPhotoKey(k))throw Error('사진 경로 확인 실패');const r=await window.storage.get(k,true);if(!r||!validPhotoData(r.value))throw Error('참조된 사진 원본을 확인하지 못했어요. 파일 백업을 중지합니다.');photos[k]=r.value;}
+ return {format:'farm-journal-backup-v2',entries:work,pestRecords:pests,photos,pestConfig:await read(PEST_CONFIG_KEY)||{},weatherMap:await read(WEATHER_KEY)||{},vocab:await read(VOCAB_KEY)||{},customWorkTypes:await read(CUSTOM_TYPE_KEY)||{},manualDdays:await read(DDAY_KEY)||[],recurringTasks:await read(RECUR_TASKS_KEY)||[],recurringDone:await read(RECUR_DONE_KEY)||{},savedAt:Date.now()};
 }
 const BACKUP_META_KEY = 'farm-journal-backup-meta';
 let backupMeta = { lastBackupAt: null, entriesAtLastBackup: 0 };
@@ -2596,121 +2626,22 @@ async function loadBackupMeta() {
 async function saveBackupMeta() {
   try { await window.storage.set(BACKUP_META_KEY, JSON.stringify(backupMeta), true); } catch (e) {}
 }
-function performBackupDownload() {
-  const payload = buildBackupPayload();
-  const jsonText = JSON.stringify(payload, null, 2);
-  const blob = new Blob([jsonText], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const filename = `농장일지_백업_${todayStr()}.json`;
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-  backupMeta.lastBackupAt = Date.now();
-  backupMeta.entriesAtLastBackup = entries.length;
-  saveBackupMeta();
-  updateBackupReminder();
-  showToast('💾 백업 파일을 저장했어요.');
-  if (localStorage.getItem(GDRIVE_CONNECTED_KEY) === '1') {
-    uploadBackupToDrive(filename, jsonText).then(ok => {
-      showToast(ok ? '☁️ 구글 드라이브에도 자동으로 올렸어요.' : '⚠️ 구글 드라이브 업로드는 실패했어요 (파일은 잘 저장됐어요).');
-    });
-  }
+async function performBackupDownload(){
+ try{
+  const payload=await buildVerifiedJournalBackup();
+  FarmRecordSafety.download(payload,'농장일지_사진포함_백업_'+Date.now()+'.json');
+  $('backup-status').textContent='파일 다운로드를 요청했어요. 다운로드 폴더에서 확인해 주세요.';
+  if(!confirm('백업 파일이 다운로드 폴더에 저장되었나요?'))return;
+  backupMeta.lastBackupAt=Date.now();backupMeta.entriesAtLastBackup=payload.entries.length;await saveBackupMeta();updateBackupReminder();
+  if(driveController?.getState().active)driveController.run(true);
+ }catch(e){$('backup-status').textContent='백업 실패: '+e.message;showToast($('backup-status').textContent);}
 }
 
-// ---------- 구글 드라이브 자동 백업 ----------
-const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
-const GDRIVE_CONNECTED_KEY = 'gdrive-connected';
-let gDriveTokenClient = null;
-let gDriveAccessToken = null;
-
-function updateGDriveStatusUI(connected) {
-  $('gdrive-status').textContent = connected ? '연결됐어요. "백업 파일 저장"을 누를 때마다 드라이브에도 자동으로 올라가요.' : '아직 연결 안 됐어요.';
-  $('gdrive-connect-btn').style.display = connected ? 'none' : 'inline-block';
-  $('gdrive-disconnect-btn').style.display = connected ? 'inline-block' : 'none';
-}
-function initGoogleDrive() {
-  if (!window.google || !google.accounts || !google.accounts.oauth2) { setTimeout(initGoogleDrive, 500); return; }
-  gDriveTokenClient = google.accounts.oauth2.initTokenClient({
-    client_id: GOOGLE_CLIENT_ID,
-    scope: GDRIVE_SCOPE,
-    callback: (resp) => {
-      if (resp && resp.access_token) {
-        gDriveAccessToken = resp.access_token;
-        localStorage.setItem(GDRIVE_CONNECTED_KEY, '1');
-        updateGDriveStatusUI(true);
-        showToast('✅ 구글 드라이브에 연결됐어요.');
-      } else {
-        showToast('❌ 구글 드라이브 연결에 실패했어요.');
-      }
-    },
-  });
-  updateGDriveStatusUI(localStorage.getItem(GDRIVE_CONNECTED_KEY) === '1');
-}
-function connectGoogleDrive() {
-  if (!gDriveTokenClient) { showToast('❌ 아직 준비 중이에요. 잠시 후 다시 눌러주세요.'); return; }
-  gDriveTokenClient.requestAccessToken({ prompt: 'consent' });
-}
-function disconnectGoogleDrive() {
-  const token = gDriveAccessToken;
-  gDriveAccessToken = null;
-  localStorage.removeItem(GDRIVE_CONNECTED_KEY);
-  updateGDriveStatusUI(false);
-  showToast('🔌 구글 드라이브 연결을 해제했어요.');
-  if (token && window.google) { try { google.accounts.oauth2.revoke(token, () => {}); } catch (e) {} }
-}
-function ensureGDriveToken() {
-  return new Promise((resolve) => {
-    if (gDriveAccessToken) { resolve(gDriveAccessToken); return; }
-    if (!gDriveTokenClient) { resolve(null); return; }
-    gDriveTokenClient.callback = (resp) => {
-      if (resp && resp.access_token) { gDriveAccessToken = resp.access_token; resolve(resp.access_token); }
-      else resolve(null);
-    };
-    gDriveTokenClient.requestAccessToken({ prompt: '' });
-  });
-}
-async function uploadBackupToDrive(filename, jsonText) {
-  const token = await ensureGDriveToken();
-  if (!token) return false;
-  try {
-    const boundary = 'onultaday_backup_boundary';
-    const metadata = { name: filename, mimeType: 'application/json' };
-    const body =
-      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
-      `--${boundary}\r\nContent-Type: application/json\r\n\r\n${jsonText}\r\n` +
-      `--${boundary}--`;
-    const res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': `multipart/related; boundary=${boundary}` },
-      body
-    });
-    return res.ok;
-  } catch (e) { return false; }
-}
-$('gdrive-connect-btn').addEventListener('click', connectGoogleDrive);
-$('gdrive-disconnect-btn').addEventListener('click', disconnectGoogleDrive);
-window.addEventListener('load', initGoogleDrive);
-// ---------- 앱을 열 때마다 확인해서, 마지막 드라이브 백업이 하루 넘었으면 조용히 자동으로 올림 ----------
-async function autoBackupToDriveIfDue() {
-  try {
-    if (localStorage.getItem(GDRIVE_CONNECTED_KEY) !== '1') return;
-    if (!entries || entries.length === 0) return;
-    const dayMs = 24 * 60 * 60 * 1000;
-    if (backupMeta.lastDriveBackupAt && (Date.now() - backupMeta.lastDriveBackupAt) < dayMs) return;
-    const jsonText = JSON.stringify(buildBackupPayload(), null, 2);
-    const filename = `농장일지_자동백업_${fmtDate(new Date())}.json`;
-    const ok = await uploadBackupToDrive(filename, jsonText);
-    if (ok) {
-      backupMeta.lastDriveBackupAt = Date.now();
-      await saveBackupMeta();
-      updateBackupStatusBar();
-      showToast('☁️ 구글 드라이브에 자동으로 백업했어요.');
-    }
-  } catch (e) {}
+let driveController = null;
+function autoBackupToDriveIfDue() { driveController?.refresh(); return driveController?.run(false); }
+function initVerifiedDrive() {
+  if (!window.FarmDriveBackup) return;
+  driveController = FarmDriveBackup.mount({namespace:'farm-journal',clientId:GOOGLE_CLIENT_ID,email:()=>sbSession?.email||'',ready:()=>(entryGuard.ready() && pestGuard.ready()),payload:()=>buildVerifiedJournalBackup(),filename:()=>'journal_드라이브백업_'+Date.now()+'.json',buttonId:'gdrive-connect-btn',statusId:'gdrive-status',disconnectId:'gdrive-disconnect-btn'});
 }
 function fmtBackupTime(ts) {
   if (!ts) return null;
@@ -2720,7 +2651,8 @@ function fmtBackupTime(ts) {
 function updateBackupStatusBar() {
   const bar = $('backup-status-bar');
   if (!bar) return;
-  const driveStr = backupMeta.lastDriveBackupAt ? `☁️ 자동백업 ${fmtBackupTime(backupMeta.lastDriveBackupAt)}` : (localStorage.getItem(GDRIVE_CONNECTED_KEY) === '1' ? '☁️ 자동백업 대기 중' : '☁️ 자동백업 미연결');
+  const driveLast = driveController?.getState().last;
+  const driveStr = driveLast ? '☁️ 확인된 드라이브 백업 '+fmtBackupTime(driveLast) : '☁️ 드라이브 백업 확인 필요';
   const fileStr = backupMeta.lastBackupAt ? `📥 파일백업 ${fmtBackupTime(backupMeta.lastBackupAt)}` : '📥 파일백업 기록 없음';
   bar.textContent = `${driveStr} · ${fileStr}`;
 }
@@ -2745,10 +2677,7 @@ function updateBackupReminder() {
   }
 }
 $('backup-reminder-btn').addEventListener('click', performBackupDownload);
-$('backup-now-btn').addEventListener('click', () => {
-  performBackupDownload();
-  $('backup-status').textContent = '백업 파일을 저장했어요. 이 파일을 잘 보관해두세요.';
-});
+$('backup-now-btn').addEventListener('click', performBackupDownload);
 let pendingRestoreData = null;
 $('restore-file-input').addEventListener('change', async (e) => {
   const file = e.target.files && e.target.files[0];
@@ -2757,13 +2686,14 @@ $('restore-file-input').addEventListener('change', async (e) => {
   try {
     const text = await file.text();
     const parsed = JSON.parse(text);
-    if (!parsed || typeof parsed !== 'object') throw new Error('형식 오류');
+    if (!parsed || typeof parsed !== 'object'||!entryGuard.valid(parsed.entries)||!pestGuard.valid(parsed.pestRecords||[])) throw new Error('형식 오류');
+    if(parsed.photos&&(!Object.entries(parsed.photos).every(([k,v])=>validPhotoKey(k)&&validPhotoData(v))))throw Error('사진 형식 오류');
     pendingRestoreData = parsed;
     const entryCount = (parsed.entries || []).length;
     const pestCount = (parsed.pestRecords || []).length;
     const savedAt = parsed.savedAt ? new Date(parsed.savedAt) : null;
     const savedAtStr = savedAt ? `${savedAt.getFullYear()}-${String(savedAt.getMonth()+1).padStart(2,'0')}-${String(savedAt.getDate()).padStart(2,'0')} ${savedAt.getHours()}:${String(savedAt.getMinutes()).padStart(2,'0')}` : '알 수 없음';
-    $('restore-summary').innerHTML = `이 백업 파일: 기록 <b>${entryCount}건</b>, 예찰 <b>${pestCount}건</b> (저장 시각: ${savedAtStr})<br>지금 화면의 기록이 이 내용으로 바뀌어요.`;
+    $('restore-summary').innerHTML = `이 백업 파일: 기록 <b>${entryCount}건</b>, 예찰 <b>${pestCount}건</b> (저장 시각: ${savedAtStr})<br>기존 기록을 유지하고 없는 작업·예찰 기록과 연결 사진만 추가합니다.`;
     $('restore-confirm-box').style.display = 'block';
   } catch (err) {
     pendingRestoreData = null;
@@ -2776,35 +2706,29 @@ $('restore-cancel-btn').addEventListener('click', () => {
   pendingRestoreData = null;
   $('restore-confirm-box').style.display = 'none';
 });
-$('restore-confirm-btn').addEventListener('click', async () => {
-  if (!pendingRestoreData) return;
-  const btn = $('restore-confirm-btn');
-  btn.disabled = true; btn.textContent = '복원 중...';
-  try {
-    const parsed = pendingRestoreData;
-    entries = parsed.entries || [];
-    pestRecords = parsed.pestRecords || [];
-    pestConfig = parsed.pestConfig || {};
-    weatherMap = parsed.weatherMap || {};
-    vocabFreq = (parsed.vocab && parsed.vocab.freq) || {};
-    learnedVocab = (parsed.vocab && parsed.vocab.learned) || [];
-    customTypes = (parsed.customWorkTypes && parsed.customWorkTypes.types) || [];
-    customKeywords = (parsed.customWorkTypes && parsed.customWorkTypes.keywords) || {};
-    hiddenBaseTypes = (parsed.customWorkTypes && parsed.customWorkTypes.hiddenBase) || [];
-    await saveEntries(); await savePestRecords(); await savePestConfig(); await saveWeatherMap(); await saveVocab(); await saveCustomTypes();
-    render(); renderOutlook(); renderTypeChipsAndFilter();
-    backupMeta.lastBackupAt = Date.now();
-    backupMeta.entriesAtLastBackup = entries.length;
-    await saveBackupMeta();
-    updateBackupReminder();
-    $('backup-status').textContent = '복원됐어요.';
-    showToast('✅ 백업 파일에서 복원됐어요.');
-  } catch (err) {
-    $('backup-status').textContent = '복원 중 오류가 발생했어요.';
+$('restore-confirm-btn').addEventListener('click', async()=>{
+ if(!pendingRestoreData||!entryGuard.ready()||!pestGuard.ready())return;
+ const btn=$('restore-confirm-btn'),parsed=pendingRestoreData,previousWork=entries,previousPest=pestRecords;
+ let work,pests;
+ try{work=FarmRecordSafety.mergeMissing(entries,parsed.entries,r=>validHistoryRecord(r)&&typeof r.work==='string');pests=FarmRecordSafety.mergeMissing(pestRecords,parsed.pestRecords||[],r=>validHistoryRecord(r)&&typeof r.work!=='string');}catch(e){$('backup-status').textContent=e.message;return;}
+ if(!work.added&&!pests.added){$('backup-status').textContent='추가할 누락 기록이 없어요.';return;}
+ if(!confirm('기존 기록을 그대로 유지하고 일지 '+work.added+'건, 예찰 '+pests.added+'건을 추가할까요?'))return;
+ btn.disabled=true;btn.textContent='복원 중…';let workOk=false,pestOk=false;
+ try{
+  FarmRecordSafety.download(await buildVerifiedJournalBackup(),'농장일지_복원전_'+Date.now()+'.json');
+  if(!confirm('복원 전 백업 파일이 다운로드 폴더에 있나요?'))return;
+  const oldWorkIds=new Set(previousWork.map(r=>r.id)),oldPestIds=new Set(previousPest.map(r=>r.id));
+  for(const r of [...work.rows.filter(r=>!oldWorkIds.has(r.id)),...pests.rows.filter(r=>!oldPestIds.has(r.id))].filter(r=>r.photoKey)){
+   const old=await window.storage.get(r.photoKey,true),data=parsed.photos?.[r.photoKey];
+   if(old){if(data&&old.value!==data)throw Error('기존 사진과 다른 데이터가 있어 보호를 위해 복원 중단');if(!validPhotoData(old.value))throw Error('사진 원본 형식 오류');continue;}
+   if(!validPhotoData(data))throw Error('백업 파일에 누락된 사진이 있어 복원 중단. 사진 포함 백업을 선택해 주세요.');
+   const rows=await authStorageRequest('app_storage',{method:'POST',headers:{Prefer:'return=representation'},body:JSON.stringify([{key:r.photoKey,shared:true,value:data}])});if(rows.length!==1||rows[0].key!==r.photoKey||rows[0].value!==data)throw Error('사진 복원 확인 실패');
   }
-  pendingRestoreData = null;
-  $('restore-confirm-box').style.display = 'none';
-  btn.disabled = false; btn.textContent = '이 내용으로 복원';
+  entries=work.rows;if(!await saveEntries('restore')){entries=previousWork;throw Error('일지 복원 결과 확인 필요');}workOk=true;
+  pestRecords=pests.rows;if(!await savePestRecords('restore')){pestRecords=previousPest;throw Error('예찰 복원 결과 확인 필요');}pestOk=true;
+  $('backup-status').textContent='누락 일지 '+work.added+'건, 예찰 '+pests.added+'건 추가 완료. 기존 기록과 설정은 유지했습니다.';
+ }catch(e){$('backup-status').textContent='복원 확인 필요: '+e.message+(workOk&&!pestOk?' · 일지 추가는 완료됐으나 예찰은 다시 확인하세요.':'');}
+ finally{render();renderPestDiagram();renderPestHistory();renderOutlook();pendingRestoreData=null;$('restore-confirm-box').style.display='none';btn.disabled=false;btn.textContent='누락 기록 추가';}
 });
 
 // ---------- 작업유형 관리 UI ----------
@@ -2883,6 +2807,7 @@ function startApp() {
 $('logout-btn').addEventListener('click', () => {
   if (confirm('로그아웃하시겠어요? 다시 로그인해야 해요.')) signOutOfApp();
 });
+initVerifiedDrive();
 initAuthGate();
 </script>
 </body>
